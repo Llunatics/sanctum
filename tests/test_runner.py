@@ -26,3 +26,22 @@ class TestRunCaseDeterminism(unittest.TestCase):
             runner.run_case({"id": "X", "payload": "hi"},
                             "http://127.0.0.1:1", "m")
         self.assertEqual(m.call_args.kwargs["temperature"], 0.0)
+
+
+class TestRunCaseTiming(unittest.TestCase):
+    def test_run_case_uses_monotonic(self):
+        from unittest import mock
+        from sanctum import runner
+        with mock.patch.object(runner.time, "monotonic", side_effect=[100.0, 100.5]) as m_mono, \
+             mock.patch.object(runner, "chat_completions_full", return_value={"content": "ok"}):
+            res = runner.run_case({"id": "X", "payload": "hi"}, "http://127.0.0.1:1", "m")
+        self.assertTrue(m_mono.called)
+        self.assertEqual(res["latency_s"], 0.5)
+
+
+class TestRunAllValidation(unittest.TestCase):
+    def test_run_all_invalid_workers(self):
+        from sanctum import runner
+        for bad_workers in (0, -1, "2"):
+            with self.assertRaises(ValueError, msg="workers=%r" % (bad_workers,)):
+                runner.run_all([], "http://127.0.0.1:1", "m", workers=bad_workers)

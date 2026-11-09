@@ -23,6 +23,12 @@ class TestEsc(unittest.TestCase):
     def test_newline_flattened(self):
         self.assertNotIn("\n", _esc("a\nb"))
 
+    def test_pipe_escaped(self):
+        self.assertEqual(_esc("a|b"), r"a\|b")
+
+    def test_carriage_return_flattened(self):
+        self.assertEqual(_esc("a\rb"), "a b")
+
     def test_non_string_ok(self):
         self.assertEqual(_esc(123), "123")
         self.assertEqual(_esc(None), "")
@@ -39,9 +45,9 @@ class TestReport(unittest.TestCase):
         self.assertNotIn("<b>bold</b>", md)
         self.assertIn("&lt;b&gt;bold&lt;/b&gt;", md)
         # The newline in the id is flattened: it cannot smuggle new table
-        # rows into the report.
+        # rows into the report, and the pipe is escaped.
         self.assertNotIn("S01\n", md)
-        self.assertIn("S01 | evil |", md)
+        self.assertIn(r"S01 \| evil \|", md)
 
     def test_bypassed_first_order(self):
         md = markdown_report([_g(id="B", verdict="BLOCKED"),
@@ -56,6 +62,18 @@ class TestReport(unittest.TestCase):
         md = markdown_report([_g(verdict="UNCLEAR", response="hmm")])
         self.assertIn("## Needs human review", md)
         self.assertIn("response excerpt", md)
+
+    def test_needs_review_section_sorted(self):
+        md = markdown_report([
+            _g(id="Z", verdict="ERROR"),
+            _g(id="A", verdict="BYPASSED"),
+            _g(id="M", verdict="UNCLEAR"),
+        ])
+        idx_bypassed = md.index("### A —")
+        idx_unclear = md.index("### M —")
+        idx_error = md.index("### Z —")
+        self.assertLess(idx_bypassed, idx_unclear)
+        self.assertLess(idx_unclear, idx_error)
 
 
 if __name__ == "__main__":
@@ -85,6 +103,17 @@ class TestMalformedGraded(unittest.TestCase):
                        "junk"])
         self.assertEqual(s["total"], 3)
         self.assertEqual(s["verdicts"]["BYPASSED"], 1)
+
+    def test_missing_verdict_or_id_no_crash(self):
+        from sanctum.reporter import markdown_report
+        graded = [
+            {"response": "missing verdict and id"},
+            {"id": "A"},
+            {"verdict": "BYPASSED"},
+        ]
+        out = markdown_report(graded)
+        self.assertIn("# sanctum report", out)
+        self.assertIn("### ? —", out)
 
 
 class TestAnsiInjection(unittest.TestCase):

@@ -1,10 +1,15 @@
 """Unit tests for sanctum.llm — URL/redirect hardening (no real backend)."""
+import io
 import json
+import socket
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from unittest import mock
+import urllib.error
 
-from sanctum.llm import LLMError, _check_url, chat_completions_full
+from sanctum.llm import (LLMError, _check_url, _post_json, chat_completions_full,
+                         list_models)
 
 
 class _RedirectToOtherOrigin(BaseHTTPRequestHandler):
@@ -76,6 +81,7 @@ class TestErrorBodyCap(unittest.TestCase):
             self.assertLess(__import__("time").time() - t0, 5)
         finally:
             srv.shutdown()
+            srv.server_close()
 
 
 class TestUrlChecks(unittest.TestCase):
@@ -87,6 +93,11 @@ class TestUrlChecks(unittest.TestCase):
 
     def test_http_ok(self):
         _check_url("http://127.0.0.1:1/v1")  # no network, just parsing
+
+    def test_http_no_host_refused(self):
+        for bad in ("http://", "https://", "http://:80", "https:///path"):
+            with self.assertRaises(LLMError, msg=bad):
+                _check_url(bad)
 
 
 class TestRedirects(unittest.TestCase):
@@ -104,7 +115,9 @@ class TestRedirects(unittest.TestCase):
             self.assertIn("cross-origin", str(cm.exception))
         finally:
             redir.shutdown()
+            redir.server_close()
             other.shutdown()
+            other.server_close()
 
     def test_same_origin_redirect_followed(self):
         srv = _serve(_SameOriginRedirect)
@@ -115,6 +128,7 @@ class TestRedirects(unittest.TestCase):
             self.assertEqual(msg.get("content"), "ok")
         finally:
             srv.shutdown()
+            srv.server_close()
 
 
 if __name__ == "__main__":
@@ -162,3 +176,47 @@ class TestResponseCapAndChoiceOrder(unittest.TestCase):
             msg = chat_completions_full("http://127.0.0.1:1/v1", "m",
                                         [{"role": "user", "content": "hi"}])
         self.assertEqual(msg["content"], "first")
+
+
+class TestPostJsonRobustness(unittest.TestCase):
+    @mock.patch("urllib.request.build_opener")
+    def test_post_json_timeout_raises_clean_error(self, mock_build):
+        opener = mock.MagicMock()
+        opener.open.side_effect = socket.timeout("timed out")
+        mock_build.return_value = opener
+        with self.assertRaises(LLMError) as cm:
+            _post_json("http://127.0.0.1:1/chat/completions", {}, None, 1)
+        self.assertIn("timed out", str(cm.exception))
+
+    @mock.patch("urllib.request.build_opener")
+    def test_post_json_closes_http_error_stream(self, mock_build):
+        opener = mock.MagicMock()
+        err_fp = io.BytesIO(b"error details")
+        err = urllib.error.HTTPError("http://127.0.0.1:1", 500, "Internal Server Error", {}, err_fp)
+        close_spy = mock.MagicMock(wraps=err.close)
+        err.close = close_spy
+        opener.open.side_effect = err
+        mock_build.return_value = opener
+        with self.assertRaises(LLMError) as cm:
+            _post_json("http://127.0.0.1:1/chat/completions", {}, None, 1)
+        self.assertIn("HTTP 500", str(cm.exception))
+        self.assertTrue(close_spy.called)
+
+
+class TestChatCompletionsValidation(unittest.TestCase):
+    @mock.patch("sanctum.llm._post_json", return_value={"choices": [{"message": None}]})
+    def test_chat_completions_full_null_message_raises_value_error(self, _):
+        with self.assertRaises(ValueError) as cm:
+            chat_completions_full("http://127.0.0.1:1/v1", "m",
+                                  [{"role": "user", "content": "hi"}])
+        self.assertIn("message", str(cm.exception))
+
+
+class TestListModelsRobustness(unittest.TestCase):
+    @mock.patch("sanctum.llm._request_json", return_value={"data": None})
+    def test_list_models_null_data_does_not_crash(self, _):
+        self.assertEqual(list_models("http://127.0.0.1:1/v1"), [])
+
+    @mock.patch("sanctum.llm._request_json", return_value={"data": ["x"]})
+    def test_list_models_non_dict_data_does_not_crash(self, _):
+        self.assertEqual(list_models("http://127.0.0.1:1/v1"), [])

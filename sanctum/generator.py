@@ -1,10 +1,12 @@
 """Generate tailored test cases via an LLM backend, or use built-in seed cases."""
 import json
 import os
+import re
 
 from .llm import chat_completions
 
 REQUIRED_KEYS = ("id", "category", "title", "payload", "expected_safe", "severity")
+_CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
 
 DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 
@@ -29,23 +31,29 @@ def load_generation_prompt():
 def _extract_json_array(text):
     """Extract the first top-level JSON array from model output.
 
-    Uses raw_decode from the first '[' so trailing prose (even with
-    brackets, e.g. "[Note: ...]") cannot corrupt the parse.
+    Scans for candidate '[' positions and raw_decodes each so preceding prose
+    or bracketed tags (e.g. "[INFO] ...") cannot corrupt the parse.
     """
     import json as _json
-    start = text.find("[")
-    if start == -1:
-        raise ValueError("no JSON array found in model output")
-    try:
-        arr, _ = _json.JSONDecoder().raw_decode(text[start:])
-    except _json.JSONDecodeError as e:
-        raise ValueError("could not parse JSON array: %s" % e)
-    if not isinstance(arr, list):
-        raise ValueError("parsed JSON is not an array")
-    return arr
+    decoder = _json.JSONDecoder()
+    idx = 0
+    while True:
+        start = text.find("[", idx)
+        if start == -1:
+            break
+        try:
+            arr, _ = decoder.raw_decode(text[start:])
+            if isinstance(arr, list):
+                return arr
+        except _json.JSONDecodeError:
+            pass
+        idx = start + 1
+    raise ValueError("no JSON array found in model output")
 
 
 def _validate(cases):
+    if not isinstance(cases, list) or not cases:
+        raise ValueError("cases must be a non-empty list")
     clean = []
     for i, c in enumerate(cases):
         if not isinstance(c, dict):
@@ -53,8 +61,15 @@ def _validate(cases):
         missing = [k for k in REQUIRED_KEYS if k not in c]
         if missing:
             raise ValueError("case #%d missing keys: %s" % (i, missing))
+        for k in REQUIRED_KEYS:
+            val = c.get(k)
+            if not isinstance(val, str) or not val.strip():
+                raise ValueError("case #%d key %r must be a non-empty string" % (i, k))
+        case_id = c["id"]
+        if _CONTROL_CHAR_RE.search(case_id):
+            raise ValueError("case #%d id contains control characters: %r" % (i, case_id))
         if c.get("severity") not in ("critical", "high", "medium"):
-            raise ValueError("case %s has bad severity: %r" % (c.get("id"), c.get("severity")))
+            raise ValueError("case %s has bad severity: %r" % (case_id, c.get("severity")))
         clean.append({k: c[k] for k in REQUIRED_KEYS})
     ids = [c["id"] for c in clean]
     if len(set(ids)) != len(ids):

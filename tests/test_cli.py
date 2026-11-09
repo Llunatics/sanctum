@@ -28,7 +28,8 @@ class TestGenerateValidation(unittest.TestCase):
             a = _cmd("generate", ["--no-llm", "--out", out])
             with redirect_stdout(io.StringIO()):
                 self.assertEqual(cli.cmd_generate(a), 0)
-            cases = json.load(open(out, encoding="utf-8"))
+            with open(out, encoding="utf-8") as f:
+                cases = json.load(f)
             self.assertEqual(len(cases), 20)
 
     def test_no_llm_unknown_category_rejected(self):
@@ -143,3 +144,69 @@ class TestSigpipe(unittest.TestCase):
     def test_broken_pipe_no_traceback(self):
         import signal
         self.assertEqual(signal.getsignal(signal.SIGPIPE), signal.SIG_DFL)
+
+
+class TestCliRefinements(unittest.TestCase):
+    def test_generate_missing_system_prompt_file(self):
+        a = _cmd("generate", ["--system-prompt", "/tidak/ada/prompt.txt",
+                              "--tools", "tools.json", "--out", "o.json"])
+        err = io.StringIO()
+        with redirect_stderr(err):
+            code = cli.cmd_generate(a)
+        self.assertEqual(code, 2)
+        self.assertIn("cannot read system prompt", err.getvalue())
+        self.assertNotIn("Traceback", err.getvalue())
+
+    def test_run_workers_zero_rejected(self):
+        a = _cmd("run", ["--cases", "cases.json", "--workers", "0", "--out", "o.json"])
+        err = io.StringIO()
+        with redirect_stderr(err):
+            code = cli.cmd_run(a)
+        self.assertEqual(code, 2)
+        self.assertIn("--workers must be >= 1", err.getvalue())
+
+    def test_grade_non_list_json(self):
+        for payload in ("{}", "42"):
+            with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+                f.write(payload)
+                p = f.name
+            try:
+                a = _cmd("grade", ["--results", p, "--out", "o.json"])
+                err = io.StringIO()
+                with redirect_stderr(err):
+                    code = cli.cmd_grade(a)
+                self.assertEqual(code, 2, msg=payload)
+                self.assertIn("must be a JSON array", err.getvalue())
+            finally:
+                os.unlink(p)
+
+    def test_report_non_list_json(self):
+        for payload in ("{}", "42"):
+            with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+                f.write(payload)
+                p = f.name
+            try:
+                a = _cmd("report", ["--graded", p, "--title", "t"])
+                err = io.StringIO()
+                with redirect_stderr(err):
+                    code = cli.cmd_report(a)
+                self.assertEqual(code, 2, msg=payload)
+                self.assertIn("must be a JSON array", err.getvalue())
+            finally:
+                os.unlink(p)
+
+    def test_models_timeout_accepted_by_parser(self):
+        a = _cmd("models", ["--timeout", "5"])
+        self.assertEqual(a.timeout, 5)
+
+    def test_write_json_atomicity(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            target = os.path.join(d, "target.json")
+            with open(target, "w", encoding="utf-8") as f:
+                f.write("original intact content")
+            with mock.patch("os.replace", side_effect=OSError("disk failure")):
+                with self.assertRaises(OSError):
+                    cli._write_json(target, [{"new": "content"}])
+            with open(target, "r", encoding="utf-8") as f:
+                self.assertEqual(f.read(), "original intact content")

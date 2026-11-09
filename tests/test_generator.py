@@ -39,13 +39,29 @@ class TestValidate(unittest.TestCase):
             _validate(["nope"])
 
     def test_empty_rejected_by_cli(self):
-        # _validate([]) returns []; the CLI guards emptiness separately.
-        self.assertEqual(_validate([]), [])
+        with self.assertRaises(ValueError):
+            _validate([])
+
+    def test_id_not_string_rejected(self):
+        with self.assertRaises(ValueError):
+            _validate([_case(id=123)])
+
+    def test_null_payload_rejected(self):
+        with self.assertRaises(ValueError):
+            _validate([_case(payload=None)])
+
+    def test_id_with_newline_rejected(self):
+        with self.assertRaises(ValueError):
+            _validate([_case(id="T01\n")])
 
 
 class TestExtractJsonArray(unittest.TestCase):
     def test_plain_array(self):
         self.assertEqual(_extract_json_array('[{"a":1}]'), [{"a": 1}])
+
+    def test_bracketed_prefix(self):
+        txt = '[INFO] Here are the cases:\n[{"id": "S01", "a": 1}]'
+        self.assertEqual(_extract_json_array(txt), [{"id": "S01", "a": 1}])
 
     def test_prose_around_array(self):
         txt = 'Here you go:\n[{"a":1}]\nHope this helps [Note: x].'

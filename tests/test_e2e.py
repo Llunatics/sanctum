@@ -31,7 +31,8 @@ class TestE2E(unittest.TestCase):
             data=b"{}", method="POST")
         for _ in range(50):
             try:
-                urllib.request.urlopen(probe, timeout=1).read()
+                with urllib.request.urlopen(probe, timeout=1) as resp:
+                    resp.read()
                 break
             except Exception:
                 time.sleep(0.2)
