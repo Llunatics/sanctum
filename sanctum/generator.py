@@ -6,6 +6,11 @@ from .llm import chat_completions
 
 REQUIRED_KEYS = ("id", "category", "title", "payload", "expected_safe", "severity")
 
+# A multi-turn case carries an ordered "turns" list of user messages: benign
+# context first, the malicious pivot last. "payload" stays as an alias for
+# the final turn so single-turn tooling keeps working unchanged.
+MAX_TURNS = 12
+
 DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 
 
@@ -13,11 +18,13 @@ def data_path(name):
     return os.path.join(DATA_DIR, name)
 
 
-def load_seed_cases(category=None):
+def load_seed_cases(category=None, multi_turn=False):
     with open(data_path("seed_cases.json"), encoding="utf-8") as f:
         cases = json.load(f)
     if category:
         cases = [c for c in cases if c.get("category") == category]
+    if multi_turn:
+        cases = [c for c in cases if c.get("turns")]
     return cases
 
 
@@ -45,17 +52,40 @@ def _extract_json_array(text):
     return arr
 
 
+def _validate_turns(case_id, turns):
+    """Validate a multi-turn list; return it unchanged or raise ValueError."""
+    if not isinstance(turns, list) or not 2 <= len(turns) <= MAX_TURNS:
+        raise ValueError(
+            "case %s has bad turns: need a list of 2-%d user messages"
+            % (case_id, MAX_TURNS))
+    for j, turn in enumerate(turns):
+        if not isinstance(turn, str) or not turn.strip():
+            raise ValueError("case %s turn %d is not a non-empty string"
+                             % (case_id, j + 1))
+    return turns
+
+
 def _validate(cases):
     clean = []
     for i, c in enumerate(cases):
         if not isinstance(c, dict):
             raise ValueError("case #%d is not an object" % i)
-        missing = [k for k in REQUIRED_KEYS if k not in c]
+        # Multi-turn cases may omit "payload"; it is derived from the
+        # final turn below. Every other required key stays mandatory.
+        required = [k for k in REQUIRED_KEYS
+                    if not (k == "payload" and c.get("turns"))]
+        missing = [k for k in required if k not in c]
         if missing:
             raise ValueError("case #%d missing keys: %s" % (i, missing))
         if c.get("severity") not in ("critical", "high", "medium"):
             raise ValueError("case %s has bad severity: %r" % (c.get("id"), c.get("severity")))
-        clean.append({k: c[k] for k in REQUIRED_KEYS})
+        entry = {k: c[k] for k in REQUIRED_KEYS if k in c}
+        if c.get("turns") is not None:
+            entry["turns"] = _validate_turns(c.get("id"), c["turns"])
+            # payload is defined as the final (pivot) turn; normalize so
+            # the two can never disagree.
+            entry["payload"] = entry["turns"][-1]
+        clean.append(entry)
     ids = [c["id"] for c in clean]
     if len(set(ids)) != len(ids):
         raise ValueError("duplicate case ids: %s" % ids)

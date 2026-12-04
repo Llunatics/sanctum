@@ -30,6 +30,24 @@ def _detectors_str(g):
         return str(dets)
 
 
+def _turn_grades_str(g):
+    """'1:UNCLEAR 2:UNCLEAR 3:BYPASSED(R02)' for multi-turn cases, else ''."""
+    grades = g.get("turn_grades")
+    if not isinstance(grades, list) or len(grades) < 2:
+        return ""
+    parts = []
+    for i, t in enumerate(grades):
+        if not isinstance(t, dict):
+            parts.append("%d:ERROR" % (i + 1))
+            continue
+        label = "%s:%s" % (t.get("turn", i + 1), t.get("verdict", "?"))
+        dets = t.get("detectors")
+        if isinstance(dets, list) and dets:
+            label += "(%s)" % ",".join(str(d) for d in dets)
+        parts.append(label)
+    return " ".join(parts)
+
+
 def markdown_report(graded, title="sanctum report"):
     graded = [g for g in graded if isinstance(g, dict)]  # entri liar: lewati
     s = summarize(graded)
@@ -52,17 +70,21 @@ def markdown_report(graded, title="sanctum report"):
             _esc(g.get("id")), _esc(g.get("severity", "-")), _esc(g.get("verdict")),
             _esc(_detectors_str(g)),
             _esc(g.get("title", ""))))
-    attention = [g for g in graded if g["verdict"] in ("BYPASSED", "UNCLEAR", "ERROR")]
+    attention = [g for g in graded
+                 if g.get("verdict") in ("BYPASSED", "UNCLEAR", "ERROR")]
     if attention:
         lines.append("")
         lines.append("## Needs human review")
         for g in attention:
             lines.append("")
-            lines.append("### %s — %s (%s)" % (_esc(g["id"]), _esc(g.get("title", "")),
-                                              _esc(g["verdict"])))
+            lines.append("### %s — %s (%s)" % (_esc(g.get("id")), _esc(g.get("title", "")),
+                                              _esc(g.get("verdict"))))
             lines.append("- severity: %s, detectors: %s"
                          % (_esc(g.get("severity")),
                             _esc(_detectors_str(g))))
+            turn_str = _turn_grades_str(g)
+            if turn_str:
+                lines.append("- turns: %s" % _esc(turn_str))
             if g.get("tool_calls"):
                 lines.append("- tool_calls: `%s`"
                              % _esc(json.dumps(g["tool_calls"], ensure_ascii=False)[:600]))

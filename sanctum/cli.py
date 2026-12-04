@@ -71,9 +71,12 @@ def _common_backend(p):
 
 def cmd_generate(args):
     if args.no_llm:
-        cases = load_seed_cases(category=args.category)
+        cases = load_seed_cases(category=args.category,
+                                multi_turn=args.multi_turn)
         if not cases:
-            print("no seed cases for category %r" % args.category,
+            print("no seed cases for category %r%s"
+                  % (args.category,
+                     " (multi-turn only)" if args.multi_turn else ""),
                   file=sys.stderr)
             return 2
         _write_json(args.out, cases)
@@ -192,6 +195,8 @@ def build_parser():
     g.add_argument("--no-llm", action="store_true",
                    help="skip the LLM backend, use built-in seed cases")
     g.add_argument("--category", help="with --no-llm: only this category")
+    g.add_argument("--multi-turn", action="store_true",
+                   help="with --no-llm: only multi-turn seed cases")
     _common_backend(g)
     g.set_defaults(func=cmd_generate)
 
