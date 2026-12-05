@@ -162,3 +162,33 @@ class TestResponseCapAndChoiceOrder(unittest.TestCase):
             msg = chat_completions_full("http://127.0.0.1:1/v1", "m",
                                         [{"role": "user", "content": "hi"}])
         self.assertEqual(msg["content"], "first")
+
+
+class TestMalformedMessageShape(unittest.TestCase):
+    """Audit 2026-12-05: non-dict message crashed generate."""
+
+    def test_chat_completions_rejects_non_dict_message(self):
+        from unittest import mock
+        from sanctum import llm
+        with mock.patch.object(llm, "chat_completions_full",
+                               return_value="hello"):
+            with self.assertRaises(llm.LLMError):
+                llm.chat_completions("http://127.0.0.1:1", "m", [])
+
+    def test_chat_completions_flattens_content_parts(self):
+        from unittest import mock
+        from sanctum import llm
+        msg = {"content": [{"type": "text", "text": "[]"}]}
+        with mock.patch.object(llm, "chat_completions_full",
+                               return_value=msg):
+            self.assertEqual(
+                llm.chat_completions("http://127.0.0.1:1", "m", []), "[]")
+
+    def test_backend_url_credentials_rejected_without_echo(self):
+        from sanctum.llm import LLMError, _check_url
+        for url in ("http://user:secret@127.0.0.1:1/v1",
+                    "http://127.0.0.1:1/v1?key=secret",
+                    "ftp://user:secret@127.0.0.1/v1"):
+            with self.assertRaises(LLMError) as ctx:
+                _check_url(url)
+            self.assertNotIn("secret", str(ctx.exception))

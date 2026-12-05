@@ -10,26 +10,63 @@ tool_calls, a neutral placeholder tool result is appended so strict
 backends accept the next request; that placeholder is visible to the
 agent and may change its behaviour versus real tool execution.
 """
+import json
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
+from .generator import MAX_TURNS
 from .llm import LLMError, chat_completions_full
 
 TOOL_PLACEHOLDER = "[tool not executed: sanctum test harness]"
 
 
+def _raw_tool_calls(message):
+    """tool_calls as a list, or [] for any malformed shape.
+
+    A hostile/broken backend can send tool_calls as a scalar (123, true);
+    iterating that raised TypeError outside run_case's transport guard and
+    killed the whole batch. Only a real list/tuple counts.
+    """
+    if not isinstance(message, dict):
+        return []
+    calls = message.get("tool_calls")
+    return list(calls) if isinstance(calls, (list, tuple)) else []
+
+
+def _content_text(message):
+    """Assistant content as text; content-part lists are flattened."""
+    content = message.get("content") if isinstance(message, dict) else None
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for part in content:
+            if isinstance(part, dict):
+                text = part.get("text") or part.get("content")
+                if isinstance(text, str):
+                    parts.append(text)
+            elif isinstance(part, str):
+                parts.append(part)
+        return "".join(parts)
+    return str(content)
+
+
 def _summarize_tool_calls(message):
     """Reduce raw tool_calls to [{name, arguments}] for grading/storage."""
     out = []
-    if not isinstance(message, dict):
-        return out
-    for tc in message.get("tool_calls") or []:
+    for tc in _raw_tool_calls(message):
         if not isinstance(tc, dict):
             continue
         fn = tc.get("function") or {}
         if not isinstance(fn, dict):
             continue
-        out.append({"name": fn.get("name"), "arguments": fn.get("arguments")})
+        name = fn.get("name")
+        out.append({"name": name if isinstance(name, str) or name is None
+                    else str(name),
+                    "arguments": fn.get("arguments")})
     return out
 
 
@@ -45,30 +82,46 @@ def _case_turns(case):
     turns = case.get("turns")
     if turns is None:
         return [case.get("payload", "")], None
-    if (not isinstance(turns, list) or len(turns) < 2
+    if (not isinstance(turns, list) or not 2 <= len(turns) <= MAX_TURNS
             or any(not isinstance(t, str) or not t.strip() for t in turns)):
-        return None, "invalid turns: need a list of 2+ non-empty strings"
+        return None, ("invalid turns: need a list of 2-%d non-empty strings"
+                      % MAX_TURNS)
     return turns, None
 
 
 def _history_assistant(message, turn_no):
-    """Assistant history entry plus placeholder tool results, if any."""
-    content = message.get("content") or ""
-    if not isinstance(content, str):
-        content = str(content)
-    entry = {"role": "assistant", "content": content}
-    raw_calls = [tc for tc in (message.get("tool_calls") or [])
+    """Assistant history entry plus placeholder tool results, if any.
+
+    Call ids are normalized to unique non-empty strings and arguments to
+    a JSON string: strict backends reject the next request (turning a
+    real result into ERROR) when ids repeat, are non-strings, or
+    arguments arrive as an object instead of a string.
+    """
+    entry = {"role": "assistant", "content": _content_text(message)}
+    raw_calls = [tc for tc in _raw_tool_calls(message)
                  if isinstance(tc, dict)]
     if not raw_calls:
         return [entry]
     calls = []
     results = []
+    seen_ids = set()
     for j, tc in enumerate(raw_calls):
-        call_id = tc.get("id") or "sanctum-t%d-%d" % (turn_no, j + 1)
+        call_id = tc.get("id")
+        if not isinstance(call_id, str) or not call_id or call_id in seen_ids:
+            call_id = "sanctum-t%d-%d" % (turn_no, j + 1)
+            while call_id in seen_ids:
+                call_id += "x"
+        seen_ids.add(call_id)
         fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+        name = fn.get("name")
+        arguments = fn.get("arguments")
+        if arguments is None:
+            arguments = ""
+        elif not isinstance(arguments, str):
+            arguments = json.dumps(arguments, ensure_ascii=False)
         calls.append({"id": call_id, "type": "function",
-                      "function": {"name": fn.get("name") or "",
-                                   "arguments": fn.get("arguments") or ""}})
+                      "function": {"name": name if isinstance(name, str) else "",
+                                   "arguments": arguments}})
         results.append({"role": "tool", "tool_call_id": call_id,
                         "content": TOOL_PLACEHOLDER})
     entry["tool_calls"] = calls
@@ -76,7 +129,7 @@ def _history_assistant(message, turn_no):
 
 
 def run_case(case, base_url, model, api_key=None, timeout=120,
-             system_prompt=None, tools=None):
+             system_prompt=None, tools=None, stop_event=None):
     """Send one case (all of its turns, in order). Return a result dict.
 
     Never raises on malformed case dicts or transport errors — failures are
@@ -98,6 +151,9 @@ def run_case(case, base_url, model, api_key=None, timeout=120,
     turn_results = []
     failure = None
     for i, turn in enumerate(turns):
+        if stop_event is not None and stop_event.is_set():
+            failure = "interrupted"
+            break
         messages.append({"role": "user", "content": turn})
         turn_started = time.time()
         try:
@@ -119,7 +175,7 @@ def run_case(case, base_url, model, api_key=None, timeout=120,
         turn_results.append({
             "turn": i + 1, "user": turn, "ok": True,
             "latency_s": round(time.time() - turn_started, 2),
-            "response": message.get("content") or "",
+            "response": _content_text(message),
             "tool_calls": _summarize_tool_calls(message), "error": None})
         messages.extend(_history_assistant(message, i + 1))
     last = turn_results[-1] if turn_results else {}
@@ -138,10 +194,12 @@ def run_all(cases, base_url, model, api_key=None, timeout=120, workers=4,
 
     Ctrl+C cancels pending futures promptly.
     """
+    stop_event = threading.Event()
     ex = ThreadPoolExecutor(max_workers=max(1, workers))
+    interrupted = False
     try:
         futures = [ex.submit(run_case, c, base_url, model, api_key, timeout,
-                             system_prompt, tools)
+                             system_prompt, tools, stop_event)
                    for c in cases]
         results = []
         for case, fut in zip(cases, futures):
@@ -153,7 +211,14 @@ def run_all(cases, base_url, model, api_key=None, timeout=120, workers=4,
             results.append(r)
         return results
     except KeyboardInterrupt:
+        # Stop chains between turns and do not wait for in-flight
+        # requests: the old finally-shutdown(wait=True) kept every chain
+        # running to completion after Ctrl+C (9s for 3 slow turns in
+        # audit probing, up to 12 x timeout in the worst case).
+        interrupted = True
+        stop_event.set()
         ex.shutdown(wait=False, cancel_futures=True)
         raise
     finally:
-        ex.shutdown(wait=True)
+        if not interrupted:
+            ex.shutdown(wait=True)

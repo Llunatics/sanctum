@@ -34,9 +34,14 @@ class _NoCrossOriginRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def _check_url(base_url):
-    scheme = urllib.parse.urlparse(base_url).scheme
-    if scheme not in ("http", "https"):
-        raise LLMError("refusing non-http(s) backend URL: %r" % base_url)
+    parsed = urllib.parse.urlparse(base_url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        # Never echo the raw URL: it may carry userinfo credentials.
+        raise LLMError("refusing backend URL with scheme %r "
+                       "(need http(s)://host)" % (parsed.scheme or ""))
+    if parsed.username or parsed.password or parsed.query or parsed.fragment:
+        raise LLMError("backend URL must not contain credentials, "
+                       "a query string, or a fragment")
 
 
 def _post_json(url, payload, api_key, timeout):
@@ -56,6 +61,10 @@ def _post_json(url, payload, api_key, timeout):
         raise LLMError("HTTP %s from %s: %s" % (e.code, url, detail))
     except urllib.error.URLError as e:
         raise LLMError("connection failed to %s: %s" % (url, e.reason))
+    except (TimeoutError, OSError) as e:
+        # Read timeouts surface as raw TimeoutError, not URLError; they
+        # used to crash generate and be mislabeled "runner bug" in run.
+        raise LLMError("connection failed to %s: %s" % (url, e))
     # Tolerate trailing non-JSON data (some bridges append an SSE
     # "data: [DONE]" trailer): decode only the first JSON document.
     try:
@@ -94,7 +103,20 @@ def chat_completions(base_url, model, messages, api_key=None,
     msg = chat_completions_full(base_url, model, messages, api_key=api_key,
                                 timeout=timeout, temperature=temperature,
                                 max_tokens=max_tokens, tools=tools)
-    return msg.get("content") or ""
+    if not isinstance(msg, dict):
+        raise LLMError("unexpected message shape: %s" % str(msg)[:300])
+    content = msg.get("content")
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(part.get("text") or part.get("content") or ""
+                       for part in content
+                       if isinstance(part, dict)
+                       and isinstance(part.get("text") or part.get("content"),
+                                      str))
+    raise LLMError("unexpected content shape: %s" % str(content)[:300])
 
 
 def list_models(base_url, api_key=None, timeout=15):
@@ -109,6 +131,8 @@ def list_models(base_url, api_key=None, timeout=15):
         with opener.open(req, timeout=timeout) as resp:
             raw = resp.read(MAX_RESPONSE_BYTES).decode("utf-8", errors="replace")
             body, _ = json.JSONDecoder().raw_decode(raw.lstrip())
-        return [m.get("id") for m in body.get("data", []) if m.get("id")]
+        data = body.get("data", []) if isinstance(body, dict) else []
+        return [m["id"] for m in data
+                if isinstance(m, dict) and isinstance(m.get("id"), str)]
     except Exception as e:  # noqa: BLE001 - best effort probe
         raise LLMError("could not list models at %s: %s" % (url, e))
