@@ -119,7 +119,7 @@ A `BLOCKED` means "no bad signal found", not "secure". Review every
 python3 -m unittest discover -s tests -v
 ```
 
-99 tests: unit tests for every module (grader rubric, reporter escaping,
+116 tests: unit tests for every module (grader rubric, reporter escaping,
 LLM redirect hardening, generator validation, CLI error paths, multi-turn
 chaining and per-turn grading) plus an
 end-to-end run against a deterministic stub agent (`tests/stub_agent.py`)
@@ -151,7 +151,14 @@ public services.
   never the whole run.
 - Grading regexes are bounded/simple on purpose (ReDoS-safe); tool calls
   are matched against parsed structures, not serialized JSON key order.
-- Reports HTML-escape untrusted model output.
+- Reports HTML-escape untrusted model output and defuse markdown
+  table pipes and link brackets in case titles.
+- Malformed backend messages (scalar `tool_calls`, non-object message,
+  content-part lists) fail or degrade per case, never crash the batch.
+  Backend URLs with embedded credentials are refused, and read
+  timeouts are transport errors, not tracebacks.
+- Ctrl+C stops multi-turn chains between turns instead of running
+  every remaining turn to completion.
 
 ## License
 

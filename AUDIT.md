@@ -1,5 +1,48 @@
 # Audit notes
 
+## v0.2.1 — Saturday deep audit (2026-12-05)
+
+Adversarial probing of the v0.2.0 multi-turn paths plus CLI extremes
+found and fixed, in three commits:
+
+- A backend sending scalar `tool_calls` (e.g. `123`) raised TypeError
+  outside the transport guard and killed the whole batch. Tool calls,
+  content-part lists, and history entries are now normalized: unique
+  string call ids, JSON-string arguments. The runner also enforces the
+  12-turn cap itself, not only case validation.
+- Ctrl+C did not stop a run: `shutdown(wait=True)` in a `finally`
+  block kept every chain running to completion (9.0s for three 3s
+  turns after an interrupt at 0.3s; worst case 12 x timeout). Chains
+  now stop between turns via a stop event, pending futures are
+  cancelled, and the CLI exits 130 without joining worker threads.
+- Read timeouts surfaced as raw `TimeoutError` (crashing `generate`,
+  mislabeled "runner bug" in `run`); a non-object assistant message
+  crashed `generate` with AttributeError. Both are transport errors
+  now. Backend URLs carrying credentials/query/fragment are refused
+  without echoing the secret into errors or result files.
+- Case validation accepted unhashable ids (TypeError traceback),
+  numeric/empty payloads, and non-string titles; duplicate-id errors
+  echoed untrusted ids (terminal-escape risk) into stderr. String
+  fields are now validated and errors no longer echo ids.
+- `grade`/`report` on non-array JSON (`null`, `123`, `{...}`) crashed
+  or silently produced an empty report; unwritable `--out` and
+  missing input files tracebacked; `--workers 100000`, negative
+  `--timeout`, and `--multi-turn` without `--no-llm` were silently
+  accepted/ignored. All are clean one-line errors now.
+- The report's review section showed only the final turn's excerpt,
+  so an early-turn bypass presented a clean final refusal as its
+  evidence. Per-turn excerpts/tool calls are shown for turns needing
+  review. Table pipes and link brackets in titles are escaped (a
+  title could break the table and plant a clickable link).
+
+Verification: 116 tests green in the working tree and a fresh copy
+(17 new regression tests), stub-agent end-to-end included; the
+original probes now fail cleanly or degrade per case.
+
+Verdict: v0.2.1 solid for its triage purpose. Remaining known limits
+are the v0.2.0 ones below (placeholder tool results visible to the
+agent, heuristic per-turn grading, no early stop on bypass).
+
 ## v0.2.0 — multi-turn chained cases (2026-12-04)
 
 ### What changed
