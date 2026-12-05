@@ -49,6 +49,8 @@ def _turn_grades_str(g):
 
 
 def markdown_report(graded, title="sanctum report"):
+    if not isinstance(graded, list):
+        raise ValueError("graded results must be a JSON array")
     graded = [g for g in graded if isinstance(g, dict)]  # entri liar: lewati
     s = summarize(graded)
     v = s["verdicts"]

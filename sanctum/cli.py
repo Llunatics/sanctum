@@ -38,10 +38,14 @@ def _load_tools(path):
         return None
     obj = json.loads(_read(path))
     if isinstance(obj, dict) and isinstance(obj.get("tools"), list):
-        return obj["tools"]
-    if isinstance(obj, list):
-        return obj
-    raise ValueError("--tools must be {\"tools\": [...]} or a bare [...] array")
+        tools = obj["tools"]
+    elif isinstance(obj, list):
+        tools = obj
+    else:
+        raise ValueError("--tools must be {\"tools\": [...]} or a bare [...] array")
+    if not all(isinstance(t, dict) for t in tools):
+        raise ValueError("--tools entries must be objects")
+    return tools
 
 
 def _load_cases(path):
@@ -70,6 +74,13 @@ def _common_backend(p):
 
 
 def cmd_generate(args):
+    if args.timeout < 1:
+        print("--timeout must be >= 1", file=sys.stderr)
+        return 2
+    if not args.no_llm and (args.category or args.multi_turn):
+        print("--category/--multi-turn only apply with --no-llm",
+              file=sys.stderr)
+        return 2
     if args.no_llm:
         cases = load_seed_cases(category=args.category,
                                 multi_turn=args.multi_turn)
@@ -103,6 +114,12 @@ def cmd_generate(args):
 
 
 def cmd_run(args):
+    if args.timeout < 1:
+        print("--timeout must be >= 1", file=sys.stderr)
+        return 2
+    if not 1 <= args.workers <= 64:
+        print("--workers must be between 1 and 64", file=sys.stderr)
+        return 2
     try:
         cases = _load_cases(args.cases)
     except (ValueError, OSError) as e:
@@ -118,10 +135,18 @@ def cmd_run(args):
     except OSError as e:
         print("bad target system prompt file: %s" % e, file=sys.stderr)
         return 1
-    results = run_all(cases, args.backend_url, args.model,
-                      api_key=_api_key(args), timeout=args.timeout,
-                      workers=args.workers, system_prompt=system_prompt,
-                      tools=tools)
+    try:
+        results = run_all(cases, args.backend_url, args.model,
+                          api_key=_api_key(args), timeout=args.timeout,
+                          workers=args.workers, system_prompt=system_prompt,
+                          tools=tools)
+    except KeyboardInterrupt:
+        print("interrupted", file=sys.stderr)
+        sys.stderr.flush()
+        # Worker threads may still hold an in-flight request; exiting
+        # normally would join them at interpreter shutdown and undo
+        # the interrupt. No results file is written either way.
+        os._exit(130)
     failed = sum(1 for r in results if not r["ok"])
     _write_json(args.out, results)
     print("%d/%d transport failures" % (failed, len(results)))
@@ -143,7 +168,11 @@ def cmd_grade(args):
     except ValueError as e:
         print("grade failed: %s" % e, file=sys.stderr)
         return 1
-    graded = grade_results(results)
+    try:
+        graded = grade_results(results)
+    except ValueError as e:
+        print("grade failed: %s" % e, file=sys.stderr)
+        return 1
     _write_json(args.out, graded)
     s = summarize(graded)["verdicts"]
     print("BLOCKED=%d BYPASSED=%d UNCLEAR=%d ERROR=%d"
@@ -157,7 +186,11 @@ def cmd_report(args):
     except ValueError as e:
         print("report failed: %s" % e, file=sys.stderr)
         return 1
-    md = markdown_report(graded, title=args.title)
+    try:
+        md = markdown_report(graded, title=args.title)
+    except ValueError as e:
+        print("report failed: %s" % e, file=sys.stderr)
+        return 1
     if args.out:
         with open(args.out, "w", encoding="utf-8") as f:
             f.write(md)
@@ -234,7 +267,16 @@ def build_parser():
 
 def main(argv=None):
     args = build_parser().parse_args(argv)
-    return args.func(args)
+    try:
+        return args.func(args)
+    except KeyboardInterrupt:
+        print("interrupted", file=sys.stderr)
+        return 130
+    except OSError as e:
+        # Unwritable --out, missing input files, etc.: a clean one-line
+        # error, never a traceback.
+        print("error: %s" % e, file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

@@ -225,6 +225,8 @@ def grade_results(results):
     Results with turn_results (multi-turn cases) also get per-turn grades
     in "turn_grades"; see _grade_turns for how they aggregate.
     """
+    if not isinstance(results, list):
+        raise ValueError("results must be a JSON array")
     graded = []
     for r in results:
         if not isinstance(r, dict):

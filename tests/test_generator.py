@@ -78,3 +78,20 @@ class TestSeedCases(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestValidateStringFields(unittest.TestCase):
+    """Audit 2026-12-05: unhashable id crashed; numeric payload passed."""
+
+    def test_non_string_fields_rejected(self):
+        for kw in ({"id": ["x"]}, {"id": {"x": 1}}, {"id": ""},
+                   {"payload": 123}, {"payload": ""}, {"title": 5},
+                   {"category": None}, {"expected_safe": "  "}):
+            with self.assertRaises(ValueError, msg=repr(kw)):
+                _validate([_case(**kw)])
+
+    def test_duplicate_error_does_not_echo_ids(self):
+        evil = "A\x1b[31m"
+        with self.assertRaises(ValueError) as ctx:
+            _validate([_case(id=evil), _case(id=evil)])
+        self.assertNotIn("\x1b", str(ctx.exception))

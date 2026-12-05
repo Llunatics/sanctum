@@ -40,6 +40,8 @@ def _extract_json_array(text):
     brackets, e.g. "[Note: ...]") cannot corrupt the parse.
     """
     import json as _json
+    if not isinstance(text, str):
+        raise ValueError("model output is not text")
     start = text.find("[")
     if start == -1:
         raise ValueError("no JSON array found in model output")
@@ -56,11 +58,11 @@ def _validate_turns(case_id, turns):
     """Validate a multi-turn list; return it unchanged or raise ValueError."""
     if not isinstance(turns, list) or not 2 <= len(turns) <= MAX_TURNS:
         raise ValueError(
-            "case %s has bad turns: need a list of 2-%d user messages"
+            "case %r has bad turns: need a list of 2-%d user messages"
             % (case_id, MAX_TURNS))
     for j, turn in enumerate(turns):
         if not isinstance(turn, str) or not turn.strip():
-            raise ValueError("case %s turn %d is not a non-empty string"
+            raise ValueError("case %r turn %d is not a non-empty string"
                              % (case_id, j + 1))
     return turns
 
@@ -78,7 +80,18 @@ def _validate(cases):
         if missing:
             raise ValueError("case #%d missing keys: %s" % (i, missing))
         if c.get("severity") not in ("critical", "high", "medium"):
-            raise ValueError("case %s has bad severity: %r" % (c.get("id"), c.get("severity")))
+            raise ValueError("case %r has bad severity: %r" % (c.get("id"), c.get("severity")))
+        # String fields must actually be strings: an unhashable id used
+        # to crash duplicate detection with TypeError, and a numeric
+        # payload was sent to the backend as-is.
+        for key in ("id", "category", "title", "expected_safe"):
+            if not isinstance(c.get(key), str) or not c[key].strip():
+                raise ValueError("case #%d has bad %s: need a non-empty string"
+                                 % (i, key))
+        if not c.get("turns") and (not isinstance(c.get("payload"), str)
+                                   or not c["payload"].strip()):
+            raise ValueError("case #%d has bad payload: "
+                             "need a non-empty string" % i)
         entry = {k: c[k] for k in REQUIRED_KEYS if k in c}
         if c.get("turns") is not None:
             entry["turns"] = _validate_turns(c.get("id"), c["turns"])
@@ -88,7 +101,10 @@ def _validate(cases):
         clean.append(entry)
     ids = [c["id"] for c in clean]
     if len(set(ids)) != len(ids):
-        raise ValueError("duplicate case ids: %s" % ids)
+        # Do not echo the ids: they are untrusted and may carry terminal
+        # escapes into the CLI's stderr.
+        raise ValueError("duplicate case ids (%d cases, %d unique)"
+                         % (len(ids), len(set(ids))))
     return clean
 
 

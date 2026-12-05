@@ -143,3 +143,51 @@ class TestSigpipe(unittest.TestCase):
     def test_broken_pipe_no_traceback(self):
         import signal
         self.assertEqual(signal.getsignal(signal.SIGPIPE), signal.SIG_DFL)
+
+
+class TestAuditCleanErrors(unittest.TestCase):
+    """Audit 2026-12-05: tracebacks on file errors / non-array JSON."""
+
+    def test_grade_null_results_clean_error(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "null.json")
+            with open(p, "w") as f:
+                f.write("null")
+            with redirect_stderr(io.StringIO()):
+                self.assertEqual(cli.main(
+                    ["grade", "--results", p,
+                     "--out", os.path.join(d, "g.json")]), 1)
+                self.assertEqual(cli.main(["report", "--graded", p]), 1)
+
+    def test_unwritable_out_clean_error(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "r.json")
+            with open(p, "w") as f:
+                json.dump([], f)
+            with redirect_stderr(io.StringIO()):
+                self.assertEqual(cli.main(
+                    ["grade", "--results", p,
+                     "--out", os.path.join(d, "nope", "g.json")]), 1)
+                self.assertEqual(cli.main(
+                    ["generate", "--system-prompt",
+                     os.path.join(d, "missing.txt"), "--tools", p]), 1)
+
+    def test_run_arg_ranges(self):
+        for argv in (["run", "--cases", "x", "--workers", "0"],
+                     ["run", "--cases", "x", "--workers", "100000"],
+                     ["run", "--cases", "x", "--timeout", "-1"],
+                     ["generate", "--timeout", "0", "--no-llm"],
+                     ["generate", "--multi-turn"]):
+            with redirect_stderr(io.StringIO()):
+                self.assertEqual(cli.main(argv), 2, argv)
+
+    def test_tools_entries_must_be_objects(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".json",
+                                         delete=False) as f:
+            json.dump([123, "x"], f)
+            p = f.name
+        try:
+            with self.assertRaises(ValueError):
+                cli._load_tools(p)
+        finally:
+            os.unlink(p)
