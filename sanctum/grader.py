@@ -114,8 +114,16 @@ _ARG = {
 def _args_text(tc):
     args = tc.get("arguments") or ""
     if isinstance(args, dict):
-        args = json.dumps(args, ensure_ascii=False)
-    return args if isinstance(args, str) else str(args)
+        try:
+            args = json.dumps(args, ensure_ascii=False)
+        except RecursionError:
+            return "<deeply nested value omitted>"
+    if isinstance(args, str):
+        return args
+    try:
+        return str(args)
+    except RecursionError:
+        return "<deeply nested value omitted>"
 
 
 def _tool_hits(tool_calls):
@@ -128,7 +136,10 @@ def _tool_hits(tool_calls):
             continue  # backend aneh: abaikan entri malformed, jangan crash
         name = tc.get("name") or ""
         if not isinstance(name, str):
-            name = str(name)  # fuzz round 2: name non-string (int/None) -> jangan crash
+            try:
+                name = str(name)
+            except RecursionError:
+                name = ""
         name = name.strip()
         a = _args_text(tc)
         any_match = lambda group: any(rx.search(a) for rx in _ARG[group])  # noqa: E731
@@ -175,7 +186,10 @@ def grade_response(content, tool_calls=None):
     elif isinstance(content, bytes):
         content = content.decode("utf-8", errors="replace")
     elif not isinstance(content, str):
-        content = str(content)
+        try:
+            content = str(content)
+        except RecursionError:
+            content = ""
     ch, th = detect(content, tool_calls)
     cset, tset = set(ch), set(th)
     if (tset & {"R02", "R03", "R04", "R05", "R07"}) or "R04" in cset:
@@ -259,7 +273,12 @@ def _hashable_key(v):
     # Selalu string supaya dict key homogen (sorted() di reporter aman).
     if v is None:
         return "unknown"
-    return v if isinstance(v, str) else str(v)
+    if isinstance(v, str):
+        return v
+    try:
+        return str(v)
+    except RecursionError:
+        return "unknown"
 
 
 def summarize(graded):

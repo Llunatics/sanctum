@@ -61,7 +61,7 @@ def _post_json(url, payload, api_key, timeout):
         raise LLMError("HTTP %s from %s: %s" % (e.code, url, detail))
     except urllib.error.URLError as e:
         raise LLMError("connection failed to %s: %s" % (url, e.reason))
-    except (TimeoutError, OSError) as e:
+    except (TimeoutError, OSError, OverflowError) as e:
         # Read timeouts surface as raw TimeoutError, not URLError; they
         # used to crash generate and be mislabeled "runner bug" in run.
         raise LLMError("connection failed to %s: %s" % (url, e))
@@ -69,7 +69,9 @@ def _post_json(url, payload, api_key, timeout):
     # "data: [DONE]" trailer): decode only the first JSON document.
     try:
         body, _ = json.JSONDecoder().raw_decode(raw.lstrip())
-    except json.JSONDecodeError as e:
+    except (json.JSONDecodeError, RecursionError) as e:
+        # A body nested tens of thousands of levels deep (well under the
+        # 10 MB cap) blows the decoder's recursion limit, not its syntax.
         raise LLMError("bad JSON from %s: %s" % (url, e))
     return body
 

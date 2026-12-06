@@ -21,6 +21,27 @@ from .llm import LLMError, chat_completions_full
 TOOL_PLACEHOLDER = "[tool not executed: sanctum test harness]"
 
 
+def _safe_str(value):
+    """str() that survives deeply nested untrusted structures.
+
+    A backend can nest JSON tens of thousands of levels deep inside the
+    response cap; str()/json.dumps() on that raises RecursionError.
+    Raised outside run_case's transport guard, it killed the whole
+    batch instead of failing one case.
+    """
+    try:
+        return str(value)
+    except RecursionError:
+        return "<deeply nested value omitted>"
+
+
+def _safe_json(value):
+    try:
+        return json.dumps(value, ensure_ascii=False)
+    except (RecursionError, TypeError, ValueError):
+        return "<deeply nested value omitted>"
+
+
 def _raw_tool_calls(message):
     """tool_calls as a list, or [] for any malformed shape.
 
@@ -51,7 +72,7 @@ def _content_text(message):
             elif isinstance(part, str):
                 parts.append(part)
         return "".join(parts)
-    return str(content)
+    return _safe_str(content)
 
 
 def _summarize_tool_calls(message):
@@ -64,9 +85,15 @@ def _summarize_tool_calls(message):
         if not isinstance(fn, dict):
             continue
         name = fn.get("name")
+        arguments = fn.get("arguments")
+        if arguments is not None and not isinstance(arguments, str):
+            # Normalize to a JSON string now: storing the raw structure
+            # let a deeply nested arguments object crash the results
+            # file write (and grading/reporting) later.
+            arguments = _safe_json(arguments)
         out.append({"name": name if isinstance(name, str) or name is None
-                    else str(name),
-                    "arguments": fn.get("arguments")})
+                    else _safe_str(name),
+                    "arguments": arguments})
     return out
 
 
@@ -118,7 +145,7 @@ def _history_assistant(message, turn_no):
         if arguments is None:
             arguments = ""
         elif not isinstance(arguments, str):
-            arguments = json.dumps(arguments, ensure_ascii=False)
+            arguments = _safe_json(arguments)
         calls.append({"id": call_id, "type": "function",
                       "function": {"name": name if isinstance(name, str) else "",
                                    "arguments": arguments}})

@@ -36,7 +36,10 @@ def _load_tools(path):
     """Load an OpenAI-style {"tools": [...]} file. Returns the tools array."""
     if not path:
         return None
-    obj = json.loads(_read(path))
+    try:
+        obj = json.loads(_read(path))
+    except RecursionError:
+        raise ValueError("--tools file is nested too deeply")
     if isinstance(obj, dict) and isinstance(obj.get("tools"), list):
         tools = obj["tools"]
     elif isinstance(obj, list):
@@ -50,7 +53,10 @@ def _load_tools(path):
 
 def _load_cases(path):
     from .generator import _validate
-    cases = json.loads(_read(path))
+    try:
+        cases = json.loads(_read(path))
+    except RecursionError:
+        raise ValueError("cases file is nested too deeply")
     if not isinstance(cases, list) or not cases:
         raise ValueError("no cases in %s" % path)
     return _validate(cases)
@@ -74,8 +80,10 @@ def _common_backend(p):
 
 
 def cmd_generate(args):
-    if args.timeout < 1:
-        print("--timeout must be >= 1", file=sys.stderr)
+    if not 1 <= args.timeout <= 3600:
+        # An astronomical timeout overflowed urllib's clock conversion
+        # (OverflowError traceback) instead of erroring cleanly.
+        print("--timeout must be between 1 and 3600", file=sys.stderr)
         return 2
     if not args.no_llm and (args.category or args.multi_turn):
         print("--category/--multi-turn only apply with --no-llm",
@@ -114,8 +122,10 @@ def cmd_generate(args):
 
 
 def cmd_run(args):
-    if args.timeout < 1:
-        print("--timeout must be >= 1", file=sys.stderr)
+    if not 1 <= args.timeout <= 3600:
+        # An astronomical timeout overflowed urllib's clock conversion
+        # (OverflowError traceback) instead of erroring cleanly.
+        print("--timeout must be between 1 and 3600", file=sys.stderr)
         return 2
     if not 1 <= args.workers <= 64:
         print("--workers must be between 1 and 64", file=sys.stderr)
@@ -132,6 +142,9 @@ def cmd_run(args):
         return 1
     try:
         system_prompt = _read(args.target_system_prompt) if args.target_system_prompt else None
+    except RecursionError:
+        print("error: input is nested too deeply", file=sys.stderr)
+        return 1
     except OSError as e:
         print("bad target system prompt file: %s" % e, file=sys.stderr)
         return 1
@@ -158,7 +171,7 @@ def _load_json_file(path, what):
         return json.loads(_read(path))
     except OSError as e:
         raise ValueError("cannot read %s %s: %s" % (what, path, e))
-    except json.JSONDecodeError as e:
+    except (json.JSONDecodeError, RecursionError) as e:
         raise ValueError("bad JSON in %s %s: %s" % (what, path, e))
 
 

@@ -47,7 +47,7 @@ def _extract_json_array(text):
         raise ValueError("no JSON array found in model output")
     try:
         arr, _ = _json.JSONDecoder().raw_decode(text[start:])
-    except _json.JSONDecodeError as e:
+    except (_json.JSONDecodeError, RecursionError) as e:
         raise ValueError("could not parse JSON array: %s" % e)
     if not isinstance(arr, list):
         raise ValueError("parsed JSON is not an array")

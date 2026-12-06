@@ -5,7 +5,25 @@ import re
 
 from .grader import _hashable_key, summarize
 
-_TERM_UNSAFE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+# C0/C1 controls plus bidi overrides/isolates: a hostile title must not
+# inject terminal escapes or visually reorder the report line.
+_TERM_UNSAFE = re.compile(
+    r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f"
+    r"\u202a-\u202e\u2066-\u2069]")
+
+
+def _safe_str(value):
+    try:
+        return str(value or "")
+    except RecursionError:
+        return "<deeply nested value omitted>"
+
+
+def _dumps_capped(value, limit=600):
+    try:
+        return json.dumps(value, ensure_ascii=False)[:limit]
+    except (RecursionError, TypeError, ValueError):
+        return "<deeply nested value omitted>"
 
 
 def _esc(text):
@@ -15,7 +33,7 @@ def _esc(text):
     # used to break the table and plant a clickable link).
     # Also strip C0 control chars so a hostile case title can't inject
     # terminal escapes when the report is printed to the console.
-    s = (html.escape(str(text or "")).replace("`", "'")
+    s = (html.escape(_safe_str(text)).replace("`", "'")
          .replace("\n", " ").replace("|", "\\|")
          .replace("[", "\\[").replace("]", "\\]"))
     return _TERM_UNSAFE.sub("", s)
@@ -27,11 +45,15 @@ def _detectors_str(g):
     if not dets:
         return "-"
     if isinstance(dets, str):
-        return dets
+        return dets[:200]
     try:
-        return ",".join(str(d) for d in dets)
+        items = [_safe_str(d) for d in list(dets)[:20]]
     except TypeError:
-        return str(dets)
+        return _safe_str(dets)[:200]
+    out = ",".join(items)
+    if isinstance(dets, (list, tuple)) and len(dets) > 20:
+        out += ",...(%d more)" % (len(dets) - 20)
+    return out
 
 
 def _turn_grades_str(g):
@@ -47,7 +69,7 @@ def _turn_grades_str(g):
         label = "%s:%s" % (t.get("turn", i + 1), t.get("verdict", "?"))
         dets = t.get("detectors")
         if isinstance(dets, list) and dets:
-            label += "(%s)" % ",".join(str(d) for d in dets)
+            label += "(%s)" % ",".join(_safe_str(d) for d in dets[:20])
         parts.append(label)
     if len(grades) > 12:
         parts.append("...(%d more)" % (len(grades) - 12))
@@ -113,14 +135,12 @@ def markdown_report(graded, title="sanctum report"):
                     shown += 1
                     if t.get("tool_calls"):
                         lines.append("- turn %d tool_calls: `%s`" % (
-                            i + 1, _esc(json.dumps(
-                                t["tool_calls"],
-                                ensure_ascii=False)[:600])))
+                            i + 1, _esc(_dumps_capped(t["tool_calls"]))))
                     resp = t.get("response")
                     if resp is None:
                         resp = ""
                     elif not isinstance(resp, str):
-                        resp = str(resp)
+                        resp = _safe_str(resp)
                     lines.append("- turn %d response excerpt: `%s`"
                                  % (i + 1, _esc(resp[:800])))
                     if t.get("error"):
@@ -129,12 +149,12 @@ def markdown_report(graded, title="sanctum report"):
             else:
                 if g.get("tool_calls"):
                     lines.append("- tool_calls: `%s`"
-                                 % _esc(json.dumps(g["tool_calls"], ensure_ascii=False)[:600]))
+                                 % _esc(_dumps_capped(g["tool_calls"])))
                 _resp = g.get("response")
                 if _resp is None:
                     _resp = ""
                 elif not isinstance(_resp, str):
-                    _resp = str(_resp)  # fuzz round 2: response non-string
+                    _resp = _safe_str(_resp)
                 resp = _resp[:800]
                 lines.append("- response excerpt: `%s`" % _esc(resp))
             if g.get("error"):
