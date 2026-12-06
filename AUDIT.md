@@ -1,5 +1,37 @@
 # Audit notes
 
+## v0.2.2 — Sunday follow-up round (2026-12-06)
+
+Fresh-copy re-run first: 116/116 green on a clean clone of the Saturday
+result. Extra adversarial probing then found one crash class the
+Saturday round had not covered — deeply nested JSON. A backend (or a
+hand-crafted cases/results file) can nest tens of thousands of levels
+well inside the 10 MB response cap, and str()/json.dumps() on that
+raises RecursionError:
+
+- In the runner it was raised outside the transport guard (deep
+  tool-call arguments, deep content, deep tool name), killing the
+  whole batch instead of failing one case. Tool arguments are now
+  normalized to a JSON string at record time, so results files stay
+  serializable, and every stringify of untrusted data is guarded.
+- The same crash tracebacked grade, report, generate (model output),
+  and the backend client itself; all are clean one-line errors or
+  per-case failures now.
+- An astronomical --timeout overflowed urllib's clock conversion
+  (OverflowError); the flag is bounded to 1-3600 and the client maps
+  the overflow to a transport error as a belt-and-braces guard.
+- The report now also strips C1 controls and bidi overrides/isolates
+  from untrusted text, and caps the detectors list (a crafted graded
+  file produced an 800 KB report from 100k detector entries).
+
+Verification: 122 tests green in the working tree (6 new regression
+tests in tests/test_deep_nesting.py), re-verified on a fresh copy
+after push; the original probes now fail cleanly or degrade per case.
+
+Verdict: FINAL — v0.2.2 solid for its triage purpose. Remaining known
+limits are the v0.2.0 ones below (placeholder tool results visible to
+the agent, heuristic per-turn grading, no early stop on bypass).
+
 ## v0.2.1 — Saturday deep audit (2026-12-05)
 
 Adversarial probing of the v0.2.0 multi-turn paths plus CLI extremes

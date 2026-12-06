@@ -119,7 +119,7 @@ A `BLOCKED` means "no bad signal found", not "secure". Review every
 python3 -m unittest discover -s tests -v
 ```
 
-116 tests: unit tests for every module (grader rubric, reporter escaping,
+122 tests: unit tests for every module (grader rubric, reporter escaping,
 LLM redirect hardening, generator validation, CLI error paths, multi-turn
 chaining and per-turn grading) plus an
 end-to-end run against a deterministic stub agent (`tests/stub_agent.py`)
