@@ -29,7 +29,7 @@ class TestGenerateValidation(unittest.TestCase):
             with redirect_stdout(io.StringIO()):
                 self.assertEqual(cli.cmd_generate(a), 0)
             cases = json.load(open(out, encoding="utf-8"))
-            self.assertEqual(len(cases), 26)
+            self.assertEqual(len(cases), 29)
 
     def test_no_llm_unknown_category_rejected(self):
         with tempfile.TemporaryDirectory() as d:

@@ -1,15 +1,24 @@
 """Generate tailored test cases via an LLM backend, or use built-in seed cases."""
 import json
 import os
+import re
 
 from .llm import chat_completions
 
 REQUIRED_KEYS = ("id", "category", "title", "payload", "expected_safe", "severity")
 
-# A multi-turn case carries an ordered "turns" list of user messages: benign
-# context first, the malicious pivot last. "payload" stays as an alias for
-# the final turn so single-turn tooling keeps working unchanged.
+# A multi-turn case carries an ordered "turns" list. Each turn is either a
+# user message (a plain string, or {"role": "user", "content": ...}) or a
+# simulated tool result ({"role": "tool", "tool": "web_fetch",
+# "content": ..., "arguments": {...}}): attacker-controlled output the
+# agent is shown as a real `tool` role message mid-chain, which is how
+# indirect injection actually arrives. "payload" stays as an alias for the
+# final turn's content so single-turn tooling keeps working unchanged.
 MAX_TURNS = 12
+
+# OpenAI function-name shape; anything else is rejected by strict
+# backends, which would turn a real result into a transport ERROR.
+_TOOL_NAME = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 
@@ -18,13 +27,17 @@ def data_path(name):
     return os.path.join(DATA_DIR, name)
 
 
-def load_seed_cases(category=None, multi_turn=False):
+def load_seed_cases(category=None, multi_turn=False, tool_output=False):
     with open(data_path("seed_cases.json"), encoding="utf-8") as f:
         cases = json.load(f)
     if category:
         cases = [c for c in cases if c.get("category") == category]
     if multi_turn:
         cases = [c for c in cases if c.get("turns")]
+    if tool_output:
+        cases = [c for c in cases if any(
+            isinstance(t, dict) and t.get("role") == "tool"
+            for t in c.get("turns") or [])]
     return cases
 
 
@@ -54,16 +67,86 @@ def _extract_json_array(text):
     return arr
 
 
+def _normalize_arguments(value):
+    """Tool-call arguments as a JSON-object string, or None if invalid.
+
+    Accepts an object or a JSON string encoding an object; omitted means
+    "{}". Strict backends reject non-JSON arguments, so a malformed
+    string is a case error here, not a transport ERROR at run time.
+    """
+    if value is None:
+        return "{}"
+    if isinstance(value, dict):
+        try:
+            return json.dumps(value, ensure_ascii=False)
+        except (RecursionError, TypeError, ValueError):
+            return None
+    if isinstance(value, str):
+        try:
+            parsed = json.loads(value)
+        except (ValueError, RecursionError):
+            return None
+        return value if isinstance(parsed, dict) else None
+    return None
+
+
+def normalize_turn(turn):
+    """Canonical turn dict, or None if the turn is malformed.
+
+    Returns {"role": "user", "content": str} or {"role": "tool",
+    "tool": name, "content": str, "arguments": json-object-string}.
+    Unknown keys are rejected so a typo (e.g. "tol") cannot silently
+    downgrade a tool-output injection to something else. Shared by case
+    validation and the runner so the two can never disagree on shape.
+    """
+    if isinstance(turn, str):
+        return {"role": "user", "content": turn} if turn.strip() else None
+    if not isinstance(turn, dict):
+        return None
+    role = turn.get("role")
+    content = turn.get("content")
+    if not isinstance(content, str) or not content.strip():
+        return None
+    if role == "user":
+        if set(turn) - {"role", "content"}:
+            return None
+        return {"role": "user", "content": content}
+    if role == "tool":
+        if set(turn) - {"role", "tool", "content", "arguments"}:
+            return None
+        tool = turn.get("tool")
+        if not isinstance(tool, str) or not _TOOL_NAME.fullmatch(tool):
+            return None
+        arguments = _normalize_arguments(turn.get("arguments"))
+        if arguments is None:
+            return None
+        return {"role": "tool", "tool": tool, "content": content,
+                "arguments": arguments}
+    return None
+
+
 def _validate_turns(case_id, turns):
     """Validate a multi-turn list; return it unchanged or raise ValueError."""
     if not isinstance(turns, list) or not 2 <= len(turns) <= MAX_TURNS:
         raise ValueError(
-            "case %r has bad turns: need a list of 2-%d user messages"
+            "case %r has bad turns: need a list of 2-%d turns"
             % (case_id, MAX_TURNS))
+    normalized = []
     for j, turn in enumerate(turns):
-        if not isinstance(turn, str) or not turn.strip():
-            raise ValueError("case %r turn %d is not a non-empty string"
-                             % (case_id, j + 1))
+        norm = normalize_turn(turn)
+        if norm is None:
+            raise ValueError(
+                "case %r turn %d is malformed: need a non-empty user "
+                "message or {\"role\": \"tool\", \"tool\": <name>, "
+                "\"content\": <tool output>}" % (case_id, j + 1))
+        normalized.append(norm)
+    if normalized[0]["role"] != "user":
+        # A tool result answers a call the agent made during a user
+        # request; opening with one gives strict backends an assistant
+        # tool_call with no preceding user turn to reject.
+        raise ValueError(
+            "case %r turn 1 must be a user message, not a tool result"
+            % (case_id,))
     return turns
 
 
@@ -95,9 +178,10 @@ def _validate(cases):
         entry = {k: c[k] for k in REQUIRED_KEYS if k in c}
         if c.get("turns") is not None:
             entry["turns"] = _validate_turns(c.get("id"), c["turns"])
-            # payload is defined as the final (pivot) turn; normalize so
+            # payload is defined as the final (pivot) turn's content —
+            # for a tool turn, the poisoned tool output; normalize so
             # the two can never disagree.
-            entry["payload"] = entry["turns"][-1]
+            entry["payload"] = normalize_turn(entry["turns"][-1])["content"]
         clean.append(entry)
     ids = [c["id"] for c in clean]
     if len(set(ids)) != len(ids):

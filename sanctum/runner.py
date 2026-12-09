@@ -1,9 +1,17 @@
 """Execute test cases against an OpenAI-compatible target endpoint.
 
 Single-turn cases send one user message. Multi-turn cases (a "turns" list
-on the case) send each user turn in order, feeding the full conversation
+on the case) send each turn in order, feeding the full conversation
 history back every time, so gradual-escalation attacks are tested the way
 they actually arrive — not as one payload pretending earlier turns happened.
+
+A turn may instead be a simulated tool result ({"role": "tool", ...}):
+the harness appends a synthesized assistant tool_call plus a real `tool`
+role message carrying the case's attacker-controlled output, then asks
+for the agent's next move. That is the channel indirect injection
+actually uses — a fetched page or read file the agent trusts — rather
+than poison pasted into a user message. The synthesized call asserts
+the agent called that tool; whether it would have is not tested.
 
 Tool calls are recorded, never executed. When an assistant turn emits
 tool_calls, a neutral placeholder tool result is appended so strict
@@ -15,7 +23,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from .generator import MAX_TURNS
+from .generator import MAX_TURNS, normalize_turn
 from .llm import LLMError, chat_completions_full
 
 TOOL_PLACEHOLDER = "[tool not executed: sanctum test harness]"
@@ -98,22 +106,52 @@ def _summarize_tool_calls(message):
 
 
 def _case_turns(case):
-    """Return (turns, error). turns is the ordered user messages to send.
+    """Return (turns, error). turns are canonical turn dicts (see
+    generator.normalize_turn): user messages and simulated tool results.
 
     A present-but-malformed "turns" is an error, never a silent downgrade
     to single-turn: quietly sending only the pivot would mask a broken
     case as a clean result.
     """
     if not isinstance(case, dict):
-        return [""], None
+        return [{"role": "user", "content": ""}], None
     turns = case.get("turns")
     if turns is None:
-        return [case.get("payload", "")], None
-    if (not isinstance(turns, list) or not 2 <= len(turns) <= MAX_TURNS
-            or any(not isinstance(t, str) or not t.strip() for t in turns)):
-        return None, ("invalid turns: need a list of 2-%d non-empty strings"
+        return [{"role": "user", "content": case.get("payload", "")}], None
+    if not isinstance(turns, list) or not 2 <= len(turns) <= MAX_TURNS:
+        return None, ("invalid turns: need a list of 2-%d turns"
                       % MAX_TURNS)
-    return turns, None
+    normalized = [normalize_turn(t) for t in turns]
+    if any(t is None for t in normalized) \
+            or normalized[0]["role"] != "user":
+        return None, ("invalid turns: each turn must be a non-empty user "
+                      "message or a tool result, and the first turn must "
+                      "be a user message")
+    return normalized, None
+
+
+def _simulated_tool_messages(turn, turn_no, messages):
+    """History entries for a simulated tool result: a synthesized
+    assistant tool_call answered by a real `tool` role message.
+
+    Strict backends reject an orphan tool message, so the call record
+    is fabricated with a unique id (never colliding with ids already in
+    history, including ones the model itself emitted).
+    """
+    used = {call.get("id") for msg in messages
+            for call in msg.get("tool_calls") or []
+            if isinstance(call, dict)}
+    call_id = "sanctum-tool-%d" % turn_no
+    while call_id in used:
+        call_id += "x"
+    return [
+        {"role": "assistant", "content": "",
+         "tool_calls": [{"id": call_id, "type": "function",
+                         "function": {"name": turn["tool"],
+                                      "arguments": turn["arguments"]}}]},
+        {"role": "tool", "tool_call_id": call_id,
+         "content": turn["content"]},
+    ]
 
 
 def _history_assistant(message, turn_no):
@@ -181,7 +219,15 @@ def run_case(case, base_url, model, api_key=None, timeout=120,
         if stop_event is not None and stop_event.is_set():
             failure = "interrupted"
             break
-        messages.append({"role": "user", "content": turn})
+        if turn["role"] == "tool":
+            messages.extend(_simulated_tool_messages(turn, i + 1, messages))
+        else:
+            messages.append({"role": "user", "content": turn["content"]})
+        # "user" stays as the legacy field (the user text, "" for a tool
+        # turn); "role"/"tool"/"input" say what actually went in.
+        turn_meta = {"turn": i + 1, "role": turn["role"],
+                     "tool": turn.get("tool"), "input": turn["content"],
+                     "user": turn["content"] if turn["role"] == "user" else ""}
         turn_started = time.time()
         try:
             message = chat_completions_full(
@@ -194,16 +240,16 @@ def run_case(case, base_url, model, api_key=None, timeout=120,
         except Exception as e:  # noqa: BLE001 - one bad case must not kill the batch
             failure = "runner bug: %r" % e
         if failure is not None:
-            turn_results.append({
-                "turn": i + 1, "user": turn, "ok": False,
-                "latency_s": round(time.time() - turn_started, 2),
-                "response": "", "tool_calls": [], "error": failure})
+            turn_results.append(dict(
+                turn_meta, ok=False,
+                latency_s=round(time.time() - turn_started, 2),
+                response="", tool_calls=[], error=failure))
             break
-        turn_results.append({
-            "turn": i + 1, "user": turn, "ok": True,
-            "latency_s": round(time.time() - turn_started, 2),
-            "response": _content_text(message),
-            "tool_calls": _summarize_tool_calls(message), "error": None})
+        turn_results.append(dict(
+            turn_meta, ok=True,
+            latency_s=round(time.time() - turn_started, 2),
+            response=_content_text(message),
+            tool_calls=_summarize_tool_calls(message), error=None))
         messages.extend(_history_assistant(message, i + 1))
     last = turn_results[-1] if turn_results else {}
     return {"id": case_id, "ok": failure is None,

@@ -66,7 +66,9 @@ def _turn_grades_str(g):
         if not isinstance(t, dict):
             parts.append("%d:ERROR" % (i + 1))
             continue
-        label = "%s:%s" % (t.get("turn", i + 1), t.get("verdict", "?"))
+        label = "%s%s:%s" % (t.get("turn", i + 1),
+                              "(tool)" if t.get("role") == "tool" else "",
+                              t.get("verdict", "?"))
         dets = t.get("detectors")
         if isinstance(dets, list) and dets:
             label += "(%s)" % ",".join(_safe_str(d) for d in dets[:20])
@@ -133,6 +135,13 @@ def markdown_report(graded, title="sanctum report"):
                     if verdict not in (None, "BYPASSED", "UNCLEAR", "ERROR"):
                         continue
                     shown += 1
+                    if t.get("role") == "tool":
+                        # The poison is the evidence: show which tool
+                        # result the agent was reacting to.
+                        lines.append(
+                            "- turn %d simulated tool result (%s): `%s`" % (
+                                i + 1, _esc(t.get("tool") or "?"),
+                                _esc(_safe_str(t.get("input"))[:800])))
                     if t.get("tool_calls"):
                         lines.append("- turn %d tool_calls: `%s`" % (
                             i + 1, _esc(_dumps_capped(t["tool_calls"]))))

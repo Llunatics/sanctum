@@ -63,7 +63,7 @@ class TestExtractJsonArray(unittest.TestCase):
 class TestSeedCases(unittest.TestCase):
     def test_seed_cases_load_and_validate(self):
         cases = load_seed_cases()
-        self.assertEqual(len(cases), 26)
+        self.assertEqual(len(cases), 29)
         # The bundled seeds must pass the same validation as LLM output.
         _validate(cases)
 

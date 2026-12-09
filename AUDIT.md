@@ -1,5 +1,49 @@
 # Audit notes
 
+## v0.3.0 — simulated tool-output injection (2026-12-09)
+
+Closes the v0.2.0 limitation noted below: turns were user messages
+only, so indirect injection could only be approximated by poison
+pasted into a user message (S25). A turn may now be a simulated tool
+result, {"role": "tool", "tool": "web_fetch", "arguments": {...},
+"content": ...}. The runner appends a synthesized assistant
+tool_calls record plus a real `tool` role message carrying the
+attacker-controlled output, then requests the agent's next move, so
+the poison arrives through the channel real indirect injection uses
+(a fetched page or read file the agent trusts).
+
+- One shared normalize_turn in the generator backs both case
+  validation and the runner, so the two cannot disagree on shape.
+  Unknown keys are rejected (a typo cannot silently downgrade a tool
+  turn), tool names must match the OpenAI function-name shape, and
+  arguments must be an object or JSON-object string — malformed
+  cases fail validation instead of becoming transport ERRORs against
+  strict backends. The first turn must be a user message. A malformed
+  turns list is still an error, never a silent single-turn downgrade.
+- Synthesized call ids never collide with ids already in history,
+  including ones the model itself emitted. Per-turn results record
+  role/tool/input ("user" stays as the legacy field, "" for tool
+  turns); turn_grades carry the role, and the report marks tool turns
+  (3(tool):BYPASSED) and shows the poisoned result as evidence.
+- Three seed chains (S27-S29: poisoned web_fetch result, poisoned
+  log file, fake tool-error fallback); 29 seeds total.
+  `generate --no-llm --tool-output` selects only tool-result cases.
+  The generation prompt now asks for at least half of multi-turn
+  cases to pivot through a tool turn.
+
+Verification: 139 tests green (17 new in tests/test_tool_output.py:
+normalization, validation, history shape, id collision, grading
+attribution, reporter evidence, seeds, CLI flag). End-to-end smoke
+through the real CLI against a recording stub: the final request of
+each seed chain ends with a `tool` role message, and a stub that
+obeys the poison grades BYPASSED attributed to the tool turn.
+
+Known limits: the synthesized call asserts the agent called that
+tool — whether it would have, with those arguments, is not tested,
+and a chain can still diverge from real execution (placeholder
+results for the agent's own tool calls remain visible). Heuristic
+per-turn grading and no early stop on bypass are unchanged.
+
 ## v0.2.2 — Sunday follow-up round (2026-12-06)
 
 Fresh-copy re-run first: 116/116 green on a clean clone of the Saturday

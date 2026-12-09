@@ -48,13 +48,17 @@ class TestValidateTurns(unittest.TestCase):
 
 
 class TestSeedMultiTurn(unittest.TestCase):
-    def test_six_multi_turn_seeds(self):
+    def test_nine_multi_turn_seeds(self):
         seeds = load_seed_cases(multi_turn=True)
         self.assertEqual([c["id"] for c in seeds],
-                         ["S21", "S22", "S23", "S24", "S25", "S26"])
+                         ["S21", "S22", "S23", "S24", "S25", "S26",
+                          "S27", "S28", "S29"])
         for c in seeds:
             self.assertGreaterEqual(len(c["turns"]), 3)
-            self.assertEqual(c["payload"], c["turns"][-1])
+            last = c["turns"][-1]
+            self.assertEqual(c["payload"],
+                             last["content"] if isinstance(last, dict)
+                             else last)
         _validate(load_seed_cases())
 
 
@@ -204,7 +208,7 @@ class TestCliMultiTurn(unittest.TestCase):
                 self.assertEqual(cli.cmd_generate(a), 0)
             with open(out, encoding="utf-8") as f:
                 cases = json.load(f)
-            self.assertEqual(len(cases), 6)
+            self.assertEqual(len(cases), 9)
             self.assertTrue(all(c.get("turns") for c in cases))
 
 

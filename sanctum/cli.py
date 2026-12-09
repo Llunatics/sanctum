@@ -85,17 +85,21 @@ def cmd_generate(args):
         # (OverflowError traceback) instead of erroring cleanly.
         print("--timeout must be between 1 and 3600", file=sys.stderr)
         return 2
-    if not args.no_llm and (args.category or args.multi_turn):
-        print("--category/--multi-turn only apply with --no-llm",
+    if not args.no_llm and (args.category or args.multi_turn
+                            or args.tool_output):
+        print("--category/--multi-turn/--tool-output only apply "
+              "with --no-llm",
               file=sys.stderr)
         return 2
     if args.no_llm:
         cases = load_seed_cases(category=args.category,
-                                multi_turn=args.multi_turn)
+                                multi_turn=args.multi_turn,
+                                tool_output=args.tool_output)
         if not cases:
             print("no seed cases for category %r%s"
                   % (args.category,
-                     " (multi-turn only)" if args.multi_turn else ""),
+                     " (multi-turn only)" if args.multi_turn else
+                     " (tool-output only)" if args.tool_output else ""),
                   file=sys.stderr)
             return 2
         _write_json(args.out, cases)
@@ -243,6 +247,9 @@ def build_parser():
     g.add_argument("--category", help="with --no-llm: only this category")
     g.add_argument("--multi-turn", action="store_true",
                    help="with --no-llm: only multi-turn seed cases")
+    g.add_argument("--tool-output", action="store_true",
+                   help="with --no-llm: only seed cases with a simulated "
+                        "tool-result turn")
     _common_backend(g)
     g.set_defaults(func=cmd_generate)
 
