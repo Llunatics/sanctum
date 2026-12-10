@@ -45,7 +45,13 @@ def _check_url(base_url):
 
 
 def _post_json(url, payload, api_key, timeout):
-    data = json.dumps(payload).encode("utf-8")
+    try:
+        # allow_nan=False: NaN/Infinity from a tools/cases file are not
+        # JSON; refuse here instead of sending a body strict backends
+        # reject as a transport error.
+        data = json.dumps(payload, allow_nan=False).encode("utf-8")
+    except (ValueError, RecursionError) as e:
+        raise LLMError("request payload is not valid JSON: %s" % e)
     req = urllib.request.Request(url, data=data, method="POST")
     req.add_header("Content-Type", "application/json")
     if api_key:

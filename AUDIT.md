@@ -1,5 +1,32 @@
 # Audit notes
 
+## v0.3.1 — Thursday audit of v0.3.0 (2026-12-10)
+
+Adversarial probing of the tool-output paths found three issues:
+
+- Lone surrogates in poisoned tool output (e.g. `"\ud800"` in a case
+  file) crashed `grade`/`run` result writing with UnicodeEncodeError,
+  leaving a truncated JSON file, and crashed report writing. JSON
+  output now writes them as `\udXXX` escapes (round-tripping), and
+  the reporter renders them as literal escapes. Non-UTF-8 CLI inputs
+  are clean one-line errors instead of tracebacks.
+- `NaN`/`Infinity` in tool-turn `arguments` were accepted (Python's
+  json parses those constants) and would have been sent as invalid
+  JSON arguments — exactly the strict-backend transport ERROR the
+  validation exists to prevent. Arguments and request payloads now
+  reject non-JSON constants.
+- The report capped the poisoned input at 800 chars but not the
+  `tool`/`turn`/`verdict` fields, so a crafted graded file could
+  bloat the report by megabytes; those fields are capped now.
+
+Verified safe: consecutive tool turns, synthesized call-id collision
+with a model-emitted `sanctum-tool-N` id, tool-name shape limits,
+deeply nested arguments strings, seed chains S27–S29.
+
+Verification: 145 tests green (6 new in tests/test_audit_v031.py).
+Verdict: v0.3.1 solid for its triage purpose; the v0.3.0 known
+limits below are unchanged.
+
 ## v0.3.0 — simulated tool-output injection (2026-12-09)
 
 Closes the v0.2.0 limitation noted below: turns were user messages

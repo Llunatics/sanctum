@@ -63,7 +63,10 @@ def _load_cases(path):
 
 
 def _write_json(path, obj):
-    with open(path, "w", encoding="utf-8") as f:
+    # backslashreplace: lone surrogates in untrusted text (poisoned tool
+    # output, backend replies) are written as \udXXX JSON escapes
+    # instead of crashing the write and leaving a truncated file.
+    with open(path, "w", encoding="utf-8", errors="backslashreplace") as f:
         json.dump(obj, f, ensure_ascii=False, indent=2)
     print("wrote %s (%d items)" % (path, len(obj) if isinstance(obj, list) else 1))
 
@@ -209,7 +212,8 @@ def cmd_report(args):
         print("report failed: %s" % e, file=sys.stderr)
         return 1
     if args.out:
-        with open(args.out, "w", encoding="utf-8") as f:
+        with open(args.out, "w", encoding="utf-8",
+                  errors="backslashreplace") as f:
             f.write(md)
         print("wrote %s" % args.out)
     else:
@@ -292,9 +296,9 @@ def main(argv=None):
     except KeyboardInterrupt:
         print("interrupted", file=sys.stderr)
         return 130
-    except OSError as e:
-        # Unwritable --out, missing input files, etc.: a clean one-line
-        # error, never a traceback.
+    except (OSError, UnicodeError) as e:
+        # Unwritable --out, missing input files, non-UTF-8 inputs, etc.:
+        # a clean one-line error, never a traceback.
         print("error: %s" % e, file=sys.stderr)
         return 1
 

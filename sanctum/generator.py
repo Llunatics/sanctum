@@ -78,12 +78,17 @@ def _normalize_arguments(value):
         return "{}"
     if isinstance(value, dict):
         try:
-            return json.dumps(value, ensure_ascii=False)
+            # allow_nan=False: Python's json accepts NaN/Infinity, but
+            # they are not JSON — a strict backend would reject the
+            # whole request, turning a bad case into a transport ERROR.
+            return json.dumps(value, ensure_ascii=False, allow_nan=False)
         except (RecursionError, TypeError, ValueError):
             return None
     if isinstance(value, str):
+        def _reject_constant(name):
+            raise ValueError("non-JSON constant %s" % name)
         try:
-            parsed = json.loads(value)
+            parsed = json.loads(value, parse_constant=_reject_constant)
         except (ValueError, RecursionError):
             return None
         return value if isinstance(parsed, dict) else None

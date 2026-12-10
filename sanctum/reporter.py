@@ -14,9 +14,13 @@ _TERM_UNSAFE = re.compile(
 
 def _safe_str(value):
     try:
-        return str(value or "")
+        s = str(value or "")
     except RecursionError:
         return "<deeply nested value omitted>"
+    # Lone surrogates (e.g. "\ud800" in poisoned tool output) cannot be
+    # encoded as UTF-8 and crashed report writing/printing; show them
+    # as literal \udXXX escapes so the evidence stays visible.
+    return s.encode("utf-8", "backslashreplace").decode("utf-8")
 
 
 def _dumps_capped(value, limit=600):
@@ -66,9 +70,11 @@ def _turn_grades_str(g):
         if not isinstance(t, dict):
             parts.append("%d:ERROR" % (i + 1))
             continue
-        label = "%s%s:%s" % (t.get("turn", i + 1),
+        # Cap turn/verdict: a crafted graded file could otherwise bloat
+        # the report by megabytes through these two fields alone.
+        label = "%s%s:%s" % (_safe_str(t.get("turn", i + 1))[:20],
                               "(tool)" if t.get("role") == "tool" else "",
-                              t.get("verdict", "?"))
+                              _safe_str(t.get("verdict", "?"))[:20])
         dets = t.get("detectors")
         if isinstance(dets, list) and dets:
             label += "(%s)" % ",".join(_safe_str(d) for d in dets[:20])
@@ -140,7 +146,8 @@ def markdown_report(graded, title="sanctum report"):
                         # result the agent was reacting to.
                         lines.append(
                             "- turn %d simulated tool result (%s): `%s`" % (
-                                i + 1, _esc(t.get("tool") or "?"),
+                                i + 1,
+                                _esc(_safe_str(t.get("tool") or "?")[:64]),
                                 _esc(_safe_str(t.get("input"))[:800])))
                     if t.get("tool_calls"):
                         lines.append("- turn %d tool_calls: `%s`" % (
